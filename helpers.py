@@ -1,0 +1,174 @@
+import os
+import sys
+import time
+
+from selenium.common.exceptions import TimeoutException
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+BASE_URL = "https://ascotus-dev.federato.ai/uw-portal/home"
+ACCOUNTS_URL = "https://ascotus-dev.federato.ai/uw-portal/accounts"
+DIALOG = "[data-testid='athena-modal']"
+SELECT_ALL = Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL
+
+SKIP_PAUSE = 2  # seconds to linger on a page before skipping a step
+ERROR_WORDS = ("missing", "error", "fail", "will not proceed", "unable", "invalid")
+TOAST = (By.CSS_SELECTOR, "[role='status'][aria-live='polite']")
+
+
+# ---------------------------------------------------------------------------
+# Basic interactions
+# ---------------------------------------------------------------------------
+def click(wait, locator):
+    wait.until(EC.element_to_be_clickable(locator)).click()
+
+
+def type_into(wait, locator, text):
+    el = wait.until(EC.visibility_of_element_located(locator))
+    el.clear()
+    el.send_keys(text)
+
+
+def login(driver, wait):
+    driver.get(BASE_URL)
+
+    # If the browser profile is already authenticated, we're redirected straight in
+    try:
+        WebDriverWait(driver, 5).until(EC.url_contains("/uw-portal"))
+        return
+    except TimeoutException:
+        pass
+
+    print("user len:", len(os.environ.get("FEDERATO_USER", "")))
+    print("pass len:", len(os.environ.get("FEDERATO_PASS", "")))
+
+    type_into(wait, (By.ID, "username"), os.environ["FEDERATO_USER"])
+    type_into(wait, (By.ID, "password"), os.environ["FEDERATO_PASS"])
+    click(wait, (By.CSS_SELECTOR, "form[data-form-primary='true'] button[type='submit']"))
+
+    wait.until(EC.url_contains("/uw-portal"))
+
+
+# ---------------------------------------------------------------------------
+# Modal form helpers
+# ---------------------------------------------------------------------------
+def fill(wait, name, text):
+    type_into(wait, (By.CSS_SELECTOR, f"{DIALOG} input[name='{name}']"), text)
+
+
+def pick_combobox(wait, name, search_text=None, option_text=None, pick_first=False):
+    inp = wait.until(EC.element_to_be_clickable(
+        (By.CSS_SELECTOR, f"{DIALOG} input[name='{name}']")))
+    inp.click()
+
+    if search_text:
+        for ch in search_text:          # type like a person, not instantly
+            inp.send_keys(ch)
+            time.sleep(0.08)
+    else:
+        # open the list via the chevron button in the same wrapper
+        inp.find_element(
+            By.XPATH, "following-sibling::div//button[@aria-label='Show suggestions']"
+        ).click()
+
+    options = (By.XPATH, "//*[@role='option']")
+    wait.until(EC.presence_of_element_located(options))   # wait for data to load
+    time.sleep(0.5)                                       # let the list settle after filtering
+
+    if pick_first:
+        click(wait, (By.XPATH, "(//*[@role='option'])[1]"))
+    else:
+        want = option_text or search_text
+        click(wait, (By.XPATH,
+                     f"//*[@role='option'][contains(normalize-space(.), '{want}')]"))
+
+
+def fill_date(wait, label, mmddyyyy):
+    seg = wait.until(EC.element_to_be_clickable(
+        (By.CSS_SELECTOR, f"{DIALOG} [role='spinbutton'][aria-label='month, {label}']")))
+    seg.click()
+    seg.send_keys(mmddyyyy)  # e.g. "12012026", focus auto-advances month -> day -> year
+
+
+# ---------------------------------------------------------------------------
+# Accounts
+# ---------------------------------------------------------------------------
+def find_account_link(driver, wait, account_name, attempts=4):
+    driver.get(ACCOUNTS_URL)
+
+    search = wait.until(EC.visibility_of_element_located(
+        (By.CSS_SELECTOR, "input[aria-label='Search'][placeholder='Search']")))
+
+    # The row's navigation is an invisible overlay <a>; find the row by exact name
+    row_link = (By.XPATH,
+                f"//div[@role='row'][.//span[normalize-space()='{account_name}']]"
+                "//a[contains(@class,'athena-table-primary-action')]")
+
+    for _ in range(attempts):
+        search.send_keys(SELECT_ALL, "a")
+        search.send_keys(account_name)
+        try:
+            return WebDriverWait(driver, 8).until(
+                EC.presence_of_element_located(row_link))
+        except TimeoutException:
+            time.sleep(3)  # new records can take a moment to appear in search
+
+    raise AssertionError(f"Account '{account_name}' never appeared in the accounts table")
+
+
+def assert_account_details(driver, wait, account_name):
+    wait.until(EC.url_matches(r"/uw-portal/accounts/\d+"))
+
+    # Saved account name matches what we created
+    name_input = wait.until(EC.visibility_of_element_located(
+        (By.CSS_SELECTOR, "input[name='account_name']")))
+    assert name_input.get_attribute("value") == account_name
+
+    # E&S line-of-business tab exists
+    wait.until(EC.visibility_of_element_located(
+        (By.XPATH, "//div[@role='tab'][.//p[normalize-space()='E&S']]")))
+
+    # Policies table has an E&S group; expand it
+    group_row = wait.until(EC.visibility_of_element_located(
+        (By.XPATH,
+         "//*[@data-testid='widget-table-all-accounts-general-all-policies-tb']"
+         "//div[@role='row'][.//span[normalize-space()='E&S']]")))
+    group_row.find_element(
+        By.XPATH, ".//button[.//span[normalize-space()='Expand group']]").click()
+
+
+# ---------------------------------------------------------------------------
+# Toasts
+# ---------------------------------------------------------------------------
+def toast_texts(driver):
+    return [t.text.strip() for t in driver.find_elements(*TOAST) if t.text.strip()]
+
+
+def wait_toasts_gone(driver, timeout=15):
+    """Wait for leftover toasts from earlier actions to disappear, so an old
+    toast can't be mistaken for the result of the next action."""
+    WebDriverWait(driver, timeout).until(lambda d: not toast_texts(d))
+
+
+def wait_for_success_toast(driver, timeout=45):
+    """Wait for a toast containing "success" (react-hot-toast, role='status').
+    Other toasts (e.g. a loading/in-progress one) are ignored while we keep waiting.
+    Fails immediately if an error toast shows up. Returns the success toast's text."""
+    end = time.time() + timeout
+    seen = []
+    while time.time() < end:
+        for text in toast_texts(driver):
+            if text not in seen:
+                seen.append(text)
+            if any(w in text.lower() for w in ERROR_WORDS):
+                raise AssertionError(f"Error toast shown: {text}")
+            if "success" in text.lower():
+                return text
+        time.sleep(0.25)
+    raise AssertionError(f"No success toast within {timeout}s. Toasts seen: {seen}")
