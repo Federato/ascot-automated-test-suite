@@ -172,3 +172,24 @@ def wait_for_success_toast(driver, timeout=45):
                 return text
         time.sleep(0.25)
     raise AssertionError(f"No success toast within {timeout}s. Toasts seen: {seen}")
+
+def table_xpath(testid):
+    return f"//*[@data-testid='{testid}']"
+
+
+def table_row_count(driver, testid):
+    """Number of data rows (header excluded): each data row has an action-cell checkbox."""
+    return len(driver.find_elements(
+        By.XPATH, f"{table_xpath(testid)}//input[@type='checkbox'][starts-with(@name,'action-cell')]"))
+
+
+def table_more_action(driver, wait, testid, label):
+    """Open the table's 'More actions' (vertical ellipsis) menu and choose an item."""
+    btn = (By.XPATH, f"{table_xpath(testid)}//button[@aria-label='More actions']")
+    el = wait.until(EC.presence_of_element_located(btn))
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'})", el)
+    wait.until(EC.element_to_be_clickable(btn)).click()
+    item = (By.XPATH, f"//*[@role='menuitem'][.//span[normalize-space()='{label}']]")
+    wait.until(EC.visibility_of_element_located(item))
+    time.sleep(0.3)  # let the menu finish opening
+    wait.until(EC.element_to_be_clickable(item)).click()
