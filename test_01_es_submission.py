@@ -1,4 +1,5 @@
 # test_es_submission.py
+import os
 import time
 
 import helpers
@@ -62,5 +63,8 @@ def test_create_es_submission(driver, wait):
 
     # Save account name to env file so can use to run other tests
     set_key(".env", "ACCOUNT_NAME", name)
+    # Also set it for the rest of this run (set_key only updates the file, and .env was
+    # already loaded), so tests that run after this one use this new account
+    os.environ["ACCOUNT_NAME"] = name
 
     print('DONE!')

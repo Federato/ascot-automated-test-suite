@@ -27,6 +27,7 @@ FOREIGN_SALES = "250000"
 PREMOPS_EXPOSURE = "500000"
 PRODUCTS_EXPOSURE = "400000"
 ZIP = "32174"
+ESTABLISHED = "01152010"  # mmddyyyy
 
 
 def open_products(driver, wait, name):
@@ -110,6 +111,21 @@ def test_update_products(driver, wait):
     set_text(driver, wait, years, YEARS_IN_BUSINESS)
     assert driver.find_element(*years).get_attribute("value") == YEARS_IN_BUSINESS
     print("Years in business set to", YEARS_IN_BUSINESS)
+
+    # --- Company Established Date (date field: type mmddyyyy, focus auto-advances) ---
+    month = (By.CSS_SELECTOR,
+             f"[data-testid='{YEARS_FORM}'] [role='spinbutton'][aria-label='month, Company Established Date']")
+    seg = wait.until(EC.element_to_be_clickable(month))
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'})", seg)
+    seg.click()
+    seg.send_keys(ESTABLISHED)
+    seg.send_keys(Keys.TAB)
+    year = driver.find_element(
+        By.CSS_SELECTOR,
+        f"[data-testid='{YEARS_FORM}'] [role='spinbutton'][aria-label='year, Company Established Date']")
+    wait.until(lambda d: year.text.strip() == ESTABLISHED[4:],
+               "Company Established Date year did not take the typed value")
+    print("Company Established Date set to", ESTABLISHED)
 
     # --- Exposure: first row (Projected) Domestic / Foreign sales ---
     row = table_row(EXPOSURE, 1)
