@@ -193,3 +193,41 @@ def table_more_action(driver, wait, testid, label):
     wait.until(EC.visibility_of_element_located(item))
     time.sleep(0.3)  # let the menu finish opening
     wait.until(EC.element_to_be_clickable(item)).click()
+
+
+# ---------------------------------------------------------------------------
+# Account -> E&S -> Details card navigation
+# ---------------------------------------------------------------------------
+def open_account_es(driver, wait, account_name):
+    """Open the account and switch to its E&S line-of-business tab."""
+    link = find_account_link(driver, wait, account_name)
+    driver.execute_script("arguments[0].click()", link)
+    assert_account_details(driver, wait, account_name)
+    wait.until(EC.element_to_be_clickable(
+        (By.XPATH, "//div[@role='tab'][.//p[normalize-space()='E&S']]"))).click()
+    wait.until(EC.url_contains("/lines/"))
+
+
+def open_details_section(driver, wait, section):
+    """Scroll to the Details card at the bottom of the E&S tab and click a section
+    (Coverage, Products, Contracting, ...). They are plain <button>s in the card's list.
+    Sections inside a collapsed group (e.g. Insured Details) are shown by expanding it."""
+    sidebar = "//*[@data-testid='athena-accordion-sidebar']"
+    locator = (By.XPATH, f"{sidebar}//button[normalize-space()='{section}']")
+    wait.until(EC.presence_of_element_located((By.XPATH, sidebar)))
+
+    def visible():
+        els = driver.find_elements(*locator)
+        return els[0] if els and els[0].is_displayed() else None
+
+    if not visible():
+        # Expand every collapsed group header, then look again
+        for header in driver.find_elements(
+                By.XPATH, f"{sidebar}//button[@aria-expanded='false']"):
+            driver.execute_script("arguments[0].scrollIntoView({block:'center'})", header)
+            driver.execute_script("arguments[0].click()", header)
+            time.sleep(0.4)
+    el = wait.until(lambda d: visible())
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'})", el)
+    wait.until(EC.element_to_be_clickable(locator)).click()
+    time.sleep(1)  # let the section's widgets render
