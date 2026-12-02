@@ -554,7 +554,8 @@ def exercise_table(driver, wait, testid, add_label="Add", delete=True, bulk=True
         bulk_add_rows(driver, wait, testid)
         fill_all_rows(driver, wait, testid)
     tick_checkboxes(driver, testid)
-    if delete:
+    # Never delete the only row: leave the section with data in it
+    if delete and settled_row_count(driver, wait, testid) > 1:
         delete_last_row(driver, wait, testid)
     return settled_row_count(driver, wait, testid)
 
