@@ -4,6 +4,7 @@ import time
 
 import helpers
 import pytest
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 
@@ -15,8 +16,47 @@ from helpers import (
     find_account_link,
     type_into,
     wait_for_success_toast,
+    open_details_section,
     wait_toasts_gone,
 )
+
+
+DOCUMENTS = "widget-built-in-documents-and-compliance-table-v2"
+
+
+def table_rows_text(driver, testid):
+    """Text of every data row in a table widget, one string per row, cells joined by ' | '."""
+    return driver.execute_script("""
+        const t = document.querySelector("[data-testid='" + arguments[0] + "']");
+        if (!t) return [];
+        return Array.from(t.querySelectorAll("[role=row]"))
+          .filter(r => r.querySelector("[role=cell]"))
+          .map(r => Array.from(r.querySelectorAll("[role=cell]"))
+                         .map(c => c.innerText.trim().replace(/\\n/g, " ")).join(" | "));
+    """, testid)
+
+
+def find_ack_documents(rows):
+    """(pdf letter rows, email rows) among the Documents rows."""
+    letters = [r for r in rows if "acknowledg" in r.lower() and "pdf" in r.lower()]
+    emails = [r for r in rows if "acknowledg" in r.lower()
+              and any(w in r.lower() for w in ("email", ".eml", ".msg"))]
+    return letters, emails
+
+
+def wait_for_ack_documents(driver, wait, total=180):
+    """The acknowledgement documents are generated after clearing, so open the Documents
+    section and reload until both show up. Returns (letters, emails, all rows)."""
+    end = time.time() + total
+    while True:
+        open_details_section(driver, wait, "Documents")
+        time.sleep(3)
+        rows = table_rows_text(driver, DOCUMENTS)
+        letters, emails = find_ack_documents(rows)
+        if (letters and emails) or time.time() >= end:
+            return letters, emails, rows
+        driver.refresh()
+        time.sleep(5)
 
 
 def test_clear_es_submission_policy(driver, wait):
@@ -74,13 +114,11 @@ def test_clear_es_submission_policy(driver, wait):
     pending_row_link = (By.XPATH,
         "//div[@role='row'][contains(normalize-space(.), 'Clearance Pending')]"
         "//a[contains(@class,'athena-table-primary-action')]")
-    # Wait for the policies table to finish loading (rows, or the "No data" message)
-    wait.until(lambda d: d.find_elements(
-        By.XPATH, "//div[@role='row']//a[contains(@class,'athena-table-primary-action')]")
-        or d.find_elements(By.XPATH, "//*[contains(normalize-space(.), 'No data was found')]"))
-    # Nothing left to clear -> skip the rest of the test
-    if not driver.find_elements(*pending_row_link):
-        time.sleep(SKIP_PAUSE)  # pause so the table is visible before skipping
+    # The Clearance Pending policies are created in the background after the submission,
+    # so poll (reloading) for a few minutes before deciding there is nothing to clear
+    try:
+        helpers.wait_for_row(driver, pending_row_link, total=240)
+    except TimeoutException:
         pytest.skip("No policies with status 'Clearance Pending'; all already cleared")
     policy_link = wait.until(EC.presence_of_element_located(pending_row_link))
     driver.execute_script("arguments[0].click()", policy_link)
@@ -160,5 +198,14 @@ def test_clear_es_submission_policy(driver, wait):
     # The page now shows one more "Cleared" status than before
     wait.until(lambda d: len(d.find_elements(*cleared_status)) > cleared_before,
                "Policy status on the page never changed to Cleared")
+
+    # --- The cleared policy should have produced a PDF acknowledgement letter and a
+    #     clearance acknowledgement email, both listed in Documentation -> Documents ---
+    letters, emails, rows = wait_for_ack_documents(driver, wait)
+    print("Documents on the policy:", rows)
+    assert letters, f"No PDF acknowledgement letter in Documents after clearing. Rows found: {rows}"
+    assert emails, f"No clearance acknowledgement email in Documents after clearing. Rows found: {rows}"
+    print("Acknowledgement letter:", letters[0])
+    print("Acknowledgement email:", emails[0])
 
     print('DONE!')
