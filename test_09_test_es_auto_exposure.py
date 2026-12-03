@@ -33,6 +33,19 @@ def test_auto_exposure(driver, wait):
         set_text(driver, wait, field, str(i))
         assert digits(driver.find_element(*field).get_attribute("value")) == str(i), name
     print("Fleet info filled")
+    submit_form(driver, wait, FLEET_FORM)
+
+    # Reload and check the fleet values were saved
+    reopen_section(driver, wait, SECTION)
+    wait.until(EC.presence_of_element_located(
+        (By.CSS_SELECTOR, f"[data-testid='{FLEET_FORM}']")))
+    for i, name in enumerate(FLEET_FIELDS, start=1):
+        field = (By.CSS_SELECTOR, f"[data-testid='{FLEET_FORM}'] input[name='{name}']")
+        el = driver.find_element(*field)
+        if not el.is_enabled() or el.get_attribute("readonly"):
+            continue
+        assert digits(el.get_attribute("value")) == str(i), f"{name} was not saved"
+    print("Fleet info saved")
 
     counts = {HISTORICAL: exercise_table(driver, wait, HISTORICAL)}
     assert_counts_saved(driver, wait, SECTION, counts)

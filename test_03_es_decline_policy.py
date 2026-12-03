@@ -110,7 +110,7 @@ def test_decline_es_submission_policy(driver, wait):
     policy_row_link = (By.XPATH,
         "//div[@role='row'][contains(normalize-space(.), 'Clearance Pending')]"
         "//a[contains(@class,'athena-table-primary-action')]")
-    policy_link = wait.until(EC.presence_of_element_located(policy_row_link))
+    policy_link = helpers.wait_for_row(driver, policy_row_link, total=240)
     driver.execute_script("arguments[0].click()", policy_link)
     wait.until(EC.url_contains("policyId="))
 

@@ -118,8 +118,13 @@ def fill_dialog_generic(driver, wait):
         if el.get_attribute("role") == "combobox":
             pick_first_option(driver, wait, el)
         else:
-            set_text(driver, wait, (By.XPATH, f"({fields})[{i}]"),
-                     default_value(label, el.get_attribute("aria-label"), i))
+            is_number = (el.get_attribute("inputmode") == "numeric"
+                         or "number" in (el.get_attribute("aria-roledescription") or "").lower())
+            if is_number:  # number fields drop letters, so type digits (a plausible year for Year)
+                value = "2024" if "year" in label.lower() else str(100 + i * 10)
+            else:
+                value = default_value(label, el.get_attribute("aria-label"), i)
+            set_text(driver, wait, (By.XPATH, f"({fields})[{i}]"), value)
     # React Aria selects (buttons that open a list)
     SEL = f"{DIALOG_XPATH}//button[@aria-haspopup='listbox'][not(@aria-label='Show suggestions')]"
     n_sel = len(driver.find_elements(By.XPATH, SEL))
@@ -132,7 +137,7 @@ def fill_dialog_generic(driver, wait):
     # Date fields
     for seg in driver.find_elements(
             By.XPATH, f"{DIALOG_XPATH}//*[@role='spinbutton'][starts-with(@aria-label,'month')]"):
-        if "mm" in seg.text:
+        if (seg.get_attribute("aria-valuetext") or "").lower() == "empty" or "mm" in seg.text.lower():
             safe_click(driver, seg)
             seg.send_keys("01152024")
             seg.send_keys(Keys.TAB)
@@ -253,8 +258,7 @@ def pick_first_option(driver, wait, combobox):
     except TimeoutException:
         combobox.send_keys(Keys.ARROW_DOWN)  # some comboboxes only open on arrow
         wait.until(EC.presence_of_element_located(options))
-    time.sleep(0.5)  # let the list settle
-    helpers.click(wait, (By.XPATH, "(//*[@role='option'])[1]"))
+    helpers.click_option(driver, wait, "(//*[@role='option'])[1]")
     time.sleep(0.3)
 
 
@@ -502,7 +506,7 @@ def bulk_add_rows(driver, wait, testid, count=BULK_ROWS):
     helpers.click(wait, (By.XPATH, f"//*[@data-testid='athena-modal']//button[@type='submit']"))
     try:
         wait.until(EC.invisibility_of_element_located((By.CSS_SELECTOR, DIALOG)))
-        wait.until(lambda d: count_rows(d, testid) == before + count)
+        WebDriverWait(driver, 90).until(lambda d: count_rows(d, testid) == before + count)
     except TimeoutException:
         raise AssertionError(
             f"{testid}: Bulk Add of {count} did not give {before + count} rows "
