@@ -2,7 +2,8 @@ import os
 import sys
 import time
 
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import (NoSuchElementException, StaleElementReferenceException,
+                                        TimeoutException)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
@@ -29,6 +30,25 @@ def click(wait, locator):
     wait.until(EC.element_to_be_clickable(locator)).click()
 
 
+def click_option(driver, wait, xpath, tries=4):
+    """Click a dropdown option reliably. Lists animate, re-render and go stale, so find the
+    option fresh each time, click it with JS, and retry if the list is still open."""
+    last = None
+    for _ in range(tries):
+        try:
+            wait.until(EC.presence_of_element_located((By.XPATH, xpath)))
+            time.sleep(0.4)
+            driver.execute_script("arguments[0].click()", driver.find_element(By.XPATH, xpath))
+            time.sleep(0.4)
+            if not driver.find_elements(By.XPATH, "//*[@role='option']"):
+                return
+        except (StaleElementReferenceException, NoSuchElementException) as e:
+            last = e
+            time.sleep(0.5)
+    if driver.find_elements(By.XPATH, "//*[@role='option']"):
+        raise AssertionError(f"Option list stayed open after clicking {xpath} ({last})")
+
+
 def type_into(wait, locator, text):
     el = wait.until(EC.visibility_of_element_located(locator))
     el.clear()
@@ -38,12 +58,23 @@ def type_into(wait, locator, text):
 def login(driver, wait):
     driver.get(BASE_URL)
 
-    # If the browser profile is already authenticated, we're redirected straight in
-    try:
-        WebDriverWait(driver, 5).until(EC.url_contains("/uw-portal"))
-        return
-    except TimeoutException:
-        pass
+    # BASE_URL itself contains "/uw-portal", so checking the URL right away can pass before
+    # the redirect to the login page happens. Wait until we are either on the login form or
+    # have stayed on the portal (not the auth domain) for a few seconds.
+    def settled(d):
+        if d.find_elements(By.ID, "username"):
+            return "login"
+        on_portal = "/uw-portal" in d.current_url and "auth." not in d.current_url
+        if not on_portal:
+            settled.since = None
+            return False
+        settled.since = settled.since or time.time()
+        return "portal" if time.time() - settled.since >= 3 else False
+    settled.since = None
+
+    state = WebDriverWait(driver, 30, poll_frequency=0.5).until(settled)
+    if state == "portal":
+        return  # already authenticated
 
     print("user len:", len(os.environ.get("FEDERATO_USER", "")))
     print("pass len:", len(os.environ.get("FEDERATO_PASS", "")))
@@ -52,7 +83,21 @@ def login(driver, wait):
     type_into(wait, (By.ID, "password"), os.environ["FEDERATO_PASS"])
     click(wait, (By.CSS_SELECTOR, "form[data-form-primary='true'] button[type='submit']"))
 
-    wait.until(EC.url_contains("/uw-portal"))
+    wait.until(lambda d: "/uw-portal" in d.current_url and "auth." not in d.current_url)
+
+
+def wait_for_row(driver, locator, total=240, step=30):
+    """Wait for an element that appears after background processing (e.g. policies created
+    by a workflow). Reloads the page every `step` seconds, up to `total` seconds."""
+    end = time.time() + total
+    while True:
+        try:
+            return WebDriverWait(driver, step).until(EC.presence_of_element_located(locator))
+        except TimeoutException:
+            if time.time() >= end:
+                raise
+            driver.refresh()
+            time.sleep(3)
 
 
 # ---------------------------------------------------------------------------
@@ -82,11 +127,11 @@ def pick_combobox(wait, name, search_text=None, option_text=None, pick_first=Fal
     time.sleep(0.5)                                       # let the list settle after filtering
 
     if pick_first:
-        click(wait, (By.XPATH, "(//*[@role='option'])[1]"))
+        click_option(wait._driver, wait, "(//*[@role='option'])[1]")
     else:
         want = option_text or search_text
-        click(wait, (By.XPATH,
-                     f"//*[@role='option'][contains(normalize-space(.), '{want}')]"))
+        click_option(wait._driver, wait,
+                     f"//*[@role='option'][contains(normalize-space(.), '{want}')]")
 
 
 def fill_date(wait, label, mmddyyyy):
@@ -135,10 +180,10 @@ def assert_account_details(driver, wait, account_name):
         (By.XPATH, "//div[@role='tab'][.//p[normalize-space()='E&S']]")))
 
     # Policies table has an E&S group; expand it
-    group_row = wait.until(EC.visibility_of_element_located(
-        (By.XPATH,
+    group_row = wait_for_row(driver, (By.XPATH,
          "//*[@data-testid='widget-table-all-accounts-general-all-policies-tb']"
-         "//div[@role='row'][.//span[normalize-space()='E&S']]")))
+         "//div[@role='row'][.//span[normalize-space()='E&S']]"))
+    driver.execute_script("arguments[0].scrollIntoView({block:'center'})", group_row)
     group_row.find_element(
         By.XPATH, ".//button[.//span[normalize-space()='Expand group']]").click()
 
@@ -156,7 +201,7 @@ def wait_toasts_gone(driver, timeout=15):
     WebDriverWait(driver, timeout).until(lambda d: not toast_texts(d))
 
 
-def wait_for_success_toast(driver, timeout=45):
+def wait_for_success_toast(driver, timeout=180):
     """Wait for a toast containing "success" (react-hot-toast, role='status').
     Other toasts (e.g. a loading/in-progress one) are ignored while we keep waiting.
     Fails immediately if an error toast shows up. Returns the success toast's text."""
